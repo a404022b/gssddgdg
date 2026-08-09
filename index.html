@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+<title>AR 明信片即時調參版</title>
+
+<script>
+(() => {
+  const gum = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
+  if (!gum) return;
+  navigator.mediaDevices.getUserMedia = async (constraints={}) => {
+    const c = JSON.parse(JSON.stringify(constraints || {}));
+    const b = (typeof c.video === "object" && c.video) ? c.video : {};
+    c.video = {
+      ...b,
+      facingMode: b.facingMode || {ideal:"environment"},
+      width:{ideal:1920},
+      height:{ideal:1080},
+      frameRate:{ideal:30,max:30}
+    };
+    return gum(c);
+  };
+})();
+</script>
+
+<script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111;font-family:system-ui,"Microsoft JhengHei",sans-serif}
+#home{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:24px;background:#efe7d9}
+.panel{width:min(430px,100%);text-align:center;color:#2f281d}
+.panel p{line-height:1.55}
+button{border:0;border-radius:12px;min-height:46px;padding:0 16px;font-size:17px;font-weight:700}
+#startBtn{width:100%;background:#2f281d;color:#fff}
+#arRoot{position:fixed;inset:0;opacity:0;pointer-events:none;background:#000}
+body.scanning #home{display:none}
+body.scanning #arRoot{opacity:1;pointer-events:auto;z-index:1500}
+a-scene{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:1500}
+body.scanning video,body.scanning canvas{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:cover!important}
+
+#hud{display:none;position:fixed;z-index:3000;left:12px;right:12px;top:max(10px,env(safe-area-inset-top));pointer-events:none}
+body.scanning #hud{display:block}
+#status,#camInfo{margin:0 auto 6px;max-width:520px;padding:8px 10px;border-radius:11px;background:rgba(0,0,0,.62);color:#fff;text-align:center}
+#camInfo{font-size:12px}
+
+#stopBtn{display:none;position:fixed;right:12px;bottom:max(12px,env(safe-area-inset-bottom));z-index:3200;background:rgba(20,20,20,.85);color:#fff;border:1px solid rgba(255,255,255,.5)}
+body.scanning #stopBtn{display:block}
+
+#tunerToggle{
+  display:none;
+  position:fixed;
+  left:12px;
+  bottom:max(12px,env(safe-area-inset-bottom));
+  z-index:3300;
+  background:rgba(20,20,20,.85);
+  color:#fff;
+  border:1px solid rgba(255,255,255,.5)
+}
+body.scanning #tunerToggle{display:block}
+
+#tuner{
+  display:none;
+  position:fixed;
+  z-index:3250;
+  left:10px;
+  right:10px;
+  bottom:72px;
+  max-height:54vh;
+  overflow:auto;
+  background:rgba(12,12,12,.90);
+  color:#fff;
+  border-radius:14px;
+  padding:12px;
+  backdrop-filter: blur(8px);
+}
+#tuner.open{display:block}
+.group{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,.16)}
+.group:last-child{border-bottom:0}
+.group h3{margin:0 0 8px;font-size:15px}
+.row{display:grid;grid-template-columns:105px 1fr 56px;gap:8px;align-items:center;margin:7px 0}
+.row label{font-size:13px}
+.row input[type=range]{width:100%}
+.val{font-size:12px;text-align:right;opacity:.9}
+#snapshot{
+  width:100%;
+  margin-top:6px;
+  background:#fff;
+  color:#111
+}
+#values{
+  width:100%;
+  min-height:94px;
+  margin-top:8px;
+  resize:none;
+  border-radius:10px;
+  padding:8px;
+  font-family:monospace;
+  font-size:12px;
+  background:#181818;
+  color:#d9f6df;
+  border:1px solid rgba(255,255,255,.2)
+}
+</style>
+
+<script>
+AFRAME.registerComponent('cloud-drift-tunable',{
+  schema:{idx:{type:'int',default:1}},
+  init(){
+    this.base=this.el.object3D.position.clone();
+    this.phase=Math.random()*Math.PI*2;
+  },
+  tick(t){
+    const cfg=window.ARCFG;
+    if(!cfg)return;
+    const i=this.data.idx-1;
+    const c=cfg.clouds[i];
+    const s=c.speed;
+    this.el.object3D.position.x=c.x+Math.sin(t*s+this.phase)*c.amp;
+    this.el.object3D.position.y=c.y+Math.cos(t*s*.73+this.phase)*c.amp*.35;
+    this.el.object3D.position.z=c.z;
+    const mesh=this.el.getObject3D('mesh');
+    if(mesh?.material){
+      mesh.material.transparent=true;
+      mesh.material.opacity=c.opacity;
+    }
+  }
+});
+
+AFRAME.registerComponent('boat-motion-tunable',{
+  init(){
+    this.lastWake=0;
+    this.wakeRoot=document.querySelector('#wakeRoot');
+  },
+  tick(t){
+    const cfg=window.ARCFG;
+    if(!cfg)return;
+    const p=(t%cfg.boat.duration)/cfg.boat.duration;
+    const e=p<.5?2*p*p:1-Math.pow(-2*p+2,2)/2;
+    const x=cfg.boat.startX+(cfg.boat.endX-cfg.boat.startX)*e;
+    const y=cfg.boat.y+Math.sin(t*.0045)*.003;
+    this.el.object3D.position.set(x,y,cfg.boat.z);
+
+    if(t-this.lastWake>cfg.wake.interval){
+      this.lastWake=t;
+      this.spawnWake(x-cfg.wake.offsetX,y-cfg.wake.offsetY,cfg.wake.z,t);
+    }
+  },
+  spawnWake(x,y,z,t){
+    const cfg=window.ARCFG;
+    if(!cfg || !this.wakeRoot)return;
+    const e=document.createElement('a-ellipse');
+    e.setAttribute('position',`${x} ${y+Math.sin(t*.009)*.004} ${z}`);
+    e.setAttribute('radius-x',String(cfg.wake.rx));
+    e.setAttribute('radius-y',String(cfg.wake.ry));
+    e.setAttribute('material',`color:#d8f4ee;transparent:true;opacity:${cfg.wake.opacity};side:double;shader:flat;depthWrite:false`);
+    this.wakeRoot.appendChild(e);
+
+    const born=performance.now(), life=cfg.wake.life, obj=e.object3D;
+    const animate=(now)=>{
+      const q=(now-born)/life;
+      if(q>=1){e.remove();return}
+      obj.position.x-=cfg.wake.drift*q;
+      obj.scale.set(1+q*cfg.wake.growX,1+q*cfg.wake.growY,1);
+      const m=e.getObject3D('mesh');
+      if(m?.material)m.material.opacity=cfg.wake.opacity*(1-q);
+      requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+  }
+});
+</script>
+</head>
+
+<body>
+<div id="home">
+  <div class="panel">
+    <h1>AR 明信片即時調參版</h1>
+    <p>掃到明信片後可直接在手機上調整整體尺寸、Z 軸、前後橋、船與雲。</p>
+    <button id="startBtn">開始 AR 掃描</button>
+  </div>
+</div>
+
+<div id="arRoot">
+<a-scene id="arScene"
+  mindar-image="imageTargetSrc: ./assets/targets.mind; autoStart:false;"
+  color-space="sRGB"
+  renderer="colorManagement:true;physicallyCorrectLights:true;alpha:true"
+  vr-mode-ui="enabled:false"
+  device-orientation-permission-ui="enabled:false"
+  embedded>
+
+<a-assets timeout="15000">
+  <img id="backBridgeTex" src="./assets/backbridge.png">
+  <img id="frontBridgeTex" src="./assets/front_bridge.png">
+  <img id="cloud1Tex" src="./assets/cloud1.png">
+  <img id="cloud2Tex" src="./assets/cloud2.png">
+  <img id="cloud3Tex" src="./assets/cloud3.png">
+  <img id="cloud4Tex" src="./assets/cloud4.png">
+  <video id="boatVideo" src="./assets/boat_alpha.webm" preload="auto" loop muted playsinline webkit-playsinline></video>
+</a-assets>
+
+<a-camera position="0 0 0" look-controls="enabled:false"></a-camera>
+
+<a-entity id="target0" mindar-image-target="targetIndex:0">
+  <a-entity id="sceneGroup">
+
+    <a-image id="backBridge" src="#backBridgeTex"
+      material="transparent:true;opacity:1;side:double;shader:flat;depthWrite:false"></a-image>
+
+    <a-image id="cloud1" src="#cloud1Tex"
+      material="transparent:true;side:double;shader:flat;depthWrite:false"
+      cloud-drift-tunable="idx:1"></a-image>
+
+    <a-image id="cloud2" src="#cloud2Tex"
+      material="transparent:true;side:double;shader:flat;depthWrite:false"
+      cloud-drift-tunable="idx:2"></a-image>
+
+    <a-image id="cloud3" src="#cloud3Tex"
+      material="transparent:true;side:double;shader:flat;depthWrite:false"
+      cloud-drift-tunable="idx:3"></a-image>
+
+    <a-image id="cloud4" src="#cloud4Tex"
+      material="transparent:true;side:double;shader:flat;depthWrite:false"
+      cloud-drift-tunable="idx:4"></a-image>
+
+    <a-entity id="wakeRoot"></a-entity>
+
+    <a-video id="boat" src="#boatVideo"
+      material="transparent:true;opacity:1;side:double;shader:flat;depthWrite:false"
+      boat-motion-tunable
+      visible="false"></a-video>
+
+    <a-image id="frontBridge" src="#frontBridgeTex"
+      material="transparent:true;opacity:1;side:double;shader:flat;depthWrite:false"></a-image>
+
+  </a-entity>
+</a-entity>
+</a-scene>
+</div>
+
+<div id="hud">
+  <div id="status">尚未啟動</div>
+  <div id="camInfo">Camera: 等待資訊…</div>
+</div>
+
+<button id="tunerToggle">調整參數</button>
+<button id="stopBtn">結束掃描</button>
+
+<div id="tuner">
+  <div class="group">
+    <h3>整體</h3>
+    <div class="row"><label>整體尺寸</label><input id="scale" type="range" min="0.45" max="0.78" step="0.01"><span class="val" id="scaleV"></span></div>
+    <div class="row"><label>整體 Z</label><input id="sceneZ" type="range" min="0" max="0.05" step="0.001"><span class="val" id="sceneZV"></span></div>
+  </div>
+
+  <div class="group">
+    <h3>橋</h3>
+    <div class="row"><label>後橋 Z</label><input id="backZ" type="range" min="0" max="0.03" step="0.001"><span class="val" id="backZV"></span></div>
+    <div class="row"><label>前橋 Z</label><input id="frontZ" type="range" min="0" max="0.05" step="0.001"><span class="val" id="frontZV"></span></div>
+  </div>
+
+  <div class="group">
+    <h3>船</h3>
+    <div class="row"><label>船大小</label><input id="boatScale" type="range" min="0.45" max="1.00" step="0.01"><span class="val" id="boatScaleV"></span></div>
+    <div class="row"><label>船 Y</label><input id="boatY" type="range" min="-0.18" max="-0.03" step="0.002"><span class="val" id="boatYV"></span></div>
+    <div class="row"><label>船 Z</label><input id="boatZ" type="range" min="0" max="0.05" step="0.001"><span class="val" id="boatZV"></span></div>
+  </div>
+
+  <div class="group">
+    <h3>雲</h3>
+    <div class="row"><label>雲整體 Y</label><input id="cloudY" type="range" min="-0.02" max="0.16" step="0.005"><span class="val" id="cloudYV"></span></div>
+    <div class="row"><label>雲整體 Z</label><input id="cloudZ" type="range" min="0" max="0.06" step="0.002"><span class="val" id="cloudZV"></span></div>
+    <div class="row"><label>雲移動幅度</label><input id="cloudAmp" type="range" min="0.002" max="0.05" step="0.002"><span class="val" id="cloudAmpV"></span></div>
+    <div class="row"><label>雲速度</label><input id="cloudSpeed" type="range" min="0.00005" max="0.0005" step="0.00001"><span class="val" id="cloudSpeedV"></span></div>
+  </div>
+
+  <div class="group">
+    <h3>船尾水紋</h3>
+    <div class="row"><label>水紋大小</label><input id="wakeSize" type="range" min="0.5" max="2.0" step="0.1"><span class="val" id="wakeSizeV"></span></div>
+    <div class="row"><label>水紋透明</label><input id="wakeOpacity" type="range" min="0.05" max="0.40" step="0.01"><span class="val" id="wakeOpacityV"></span></div>
+  </div>
+
+  <button id="snapshot">輸出目前參數</button>
+  <textarea id="values" readonly></textarea>
+</div>
+
+<script>
+window.ARCFG = {
+  scale: 0.60,
+  sceneZ: 0.010,
+  bridge: { backZ: 0.004, frontZ: 0.012 },
+  boat: {
+    width: 0.090, height: 0.050,
+    y: -0.090, z: 0.010,
+    startX: -0.17, endX: 0.17, duration: 13000
+  },
+  clouds: [
+    {x:-0.10,y:0.10,z:0.020,amp:0.018,speed:0.00016,opacity:0.58,w:0.17,h:0.086},
+    {x: 0.10,y:0.13,z:0.028,amp:0.014,speed:0.00020,opacity:0.55,w:0.14,h:0.070},
+    {x:-0.02,y:0.07,z:0.036,amp:0.020,speed:0.00013,opacity:0.50,w:0.15,h:0.085},
+    {x: 0.03,y:0.17,z:0.044,amp:0.012,speed:0.00011,opacity:0.44,w:0.18,h:0.070}
+  ],
+  wake: {
+    interval:120, offsetX:0.028, offsetY:0.006, z:0.008,
+    rx:0.018, ry:0.0045, opacity:0.18, life:1500,
+    drift:0.010, growX:2.0, growY:0.8
+  }
+};
+
+const scene=document.getElementById('arScene');
+const target=document.getElementById('target0');
+const sceneGroup=document.getElementById('sceneGroup');
+const backBridge=document.getElementById('backBridge');
+const frontBridge=document.getElementById('frontBridge');
+const boat=document.getElementById('boat');
+const boatVideo=document.getElementById('boatVideo');
+const status=document.getElementById('status');
+const camInfo=document.getElementById('camInfo');
+const startBtn=document.getElementById('startBtn');
+const stopBtn=document.getElementById('stopBtn');
+const tuner=document.getElementById('tuner');
+const tunerToggle=document.getElementById('tunerToggle');
+let running=false,starting=false,ready=false,timer=null;
+
+function applyAll(){
+  const c=window.ARCFG;
+
+  sceneGroup.setAttribute('position',`0 0 ${c.sceneZ}`);
+
+  const bridgeW=c.scale;
+  const bridgeH=c.scale*0.75;
+
+  backBridge.setAttribute('position',`0 0 ${c.bridge.backZ}`);
+  backBridge.setAttribute('width',bridgeW);
+  backBridge.setAttribute('height',bridgeH);
+
+  frontBridge.setAttribute('position',`0 0 ${c.bridge.frontZ}`);
+  frontBridge.setAttribute('width',bridgeW);
+  frontBridge.setAttribute('height',bridgeH);
+
+  boat.setAttribute('width',c.boat.width*c.boatScale);
+  boat.setAttribute('height',c.boat.height*c.boatScale);
+
+  c.clouds.forEach((cl,i)=>{
+    const el=document.getElementById('cloud'+(i+1));
+    el.setAttribute('width',cl.w);
+    el.setAttribute('height',cl.h);
+  });
+}
+
+function setupControls(){
+  const c=window.ARCFG;
+  c.boatScale=0.72;
+  let baseCloudY=[...c.clouds.map(x=>x.y)];
+  let baseCloudZ=[...c.clouds.map(x=>x.z)];
+
+  const defs = [
+    ['scale', ()=>c.scale, v=>c.scale=+v],
+    ['sceneZ', ()=>c.sceneZ, v=>c.sceneZ=+v],
+    ['backZ', ()=>c.bridge.backZ, v=>c.bridge.backZ=+v],
+    ['frontZ', ()=>c.bridge.frontZ, v=>c.bridge.frontZ=+v],
+    ['boatScale', ()=>c.boatScale, v=>c.boatScale=+v],
+    ['boatY', ()=>c.boat.y, v=>c.boat.y=+v],
+    ['boatZ', ()=>c.boat.z, v=>c.boat.z=+v],
+    ['cloudY', ()=>0, v=>{
+      c.clouds.forEach((cl,i)=>cl.y=baseCloudY[i]+(+v));
+    }],
+    ['cloudZ', ()=>0, v=>{
+      c.clouds.forEach((cl,i)=>cl.z=baseCloudZ[i]+(+v));
+    }],
+    ['cloudAmp', ()=>0.018, v=>c.clouds.forEach(cl=>cl.amp=+v)],
+    ['cloudSpeed', ()=>0.00016, v=>c.clouds.forEach((cl,i)=>cl.speed=(+v)*(1+i*.12))],
+    ['wakeSize', ()=>1, v=>{
+      c.wake.rx=0.018*(+v); c.wake.ry=0.0045*(+v);
+    }],
+    ['wakeOpacity', ()=>c.wake.opacity, v=>c.wake.opacity=+v]
+  ];
+
+  defs.forEach(([id,getter,setter])=>{
+    const el=document.getElementById(id);
+    const out=document.getElementById(id+'V');
+    el.value=getter();
+    out.textContent=String(getter());
+    el.addEventListener('input',()=>{
+      setter(el.value);
+      out.textContent=Number(el.value).toFixed(id==='cloudSpeed'?5:3);
+      applyAll();
+    });
+  });
+
+  applyAll();
+}
+
+document.getElementById('snapshot').addEventListener('click',()=>{
+  document.getElementById('values').value=JSON.stringify(window.ARCFG,null,2);
+});
+
+tunerToggle.addEventListener('click',()=>{
+  tuner.classList.toggle('open');
+  tunerToggle.textContent=tuner.classList.contains('open')?'收起參數':'調整參數';
+});
+
+scene.addEventListener('loaded',()=>ready=true);
+const getMindAR=()=>scene.systems&&scene.systems['mindar-image-system'];
+
+function waitMindAR(timeout=8000){
+  return new Promise((resolve,reject)=>{
+    const t0=Date.now();
+    const i=setInterval(()=>{
+      const s=getMindAR();
+      if(s){clearInterval(i);resolve(s)}
+      else if(Date.now()-t0>timeout){clearInterval(i);reject(new Error('MindAR timeout'))}
+    },100)
+  })
+}
+
+async function unlockVideo(){
+  try{await boatVideo.play();boatVideo.pause();boatVideo.currentTime=0}catch(e){}
+}
+
+function updateCameraInfo(){
+  const cam=[...document.querySelectorAll('video')].find(v=>v!==boatVideo&&v.srcObject);
+  if(!cam){camInfo.textContent='Camera: 尚未取得串流';return}
+  const tr=cam.srcObject.getVideoTracks()[0], s=tr.getSettings?.()||{};
+  camInfo.textContent=`Camera: ${cam.videoWidth||s.width||'?'}×${cam.videoHeight||s.height||'?'} @ ${Math.round(s.frameRate||0)||'?'}fps`;
+}
+
+async function startAR(){
+  if(starting||running)return;
+  starting=true;
+  document.body.classList.add('scanning');
+  status.textContent='正在啟動高解析度後鏡頭…';
+  try{
+    await unlockVideo();
+    if(!ready&&!scene.hasLoaded)await new Promise(r=>scene.addEventListener('loaded',r,{once:true}));
+    const sys=await waitMindAR();
+    await sys.start();
+    running=true;
+    status.textContent='相機已開啟，請對準明信片';
+    timer=setInterval(updateCameraInfo,500);
+    setTimeout(updateCameraInfo,500);
+  }catch(e){
+    console.error(e);
+    document.body.classList.remove('scanning');
+    alert('相機啟動失敗，請確認 HTTPS 與相機權限。');
+  }finally{starting=false}
+}
+
+async function stopAR(){
+  clearInterval(timer);
+  try{
+    boatVideo.pause();
+    boat.setAttribute('visible',false);
+    const sys=getMindAR();
+    if(sys&&running)await sys.stop();
+  }catch(e){}
+  running=false;
+  document.body.classList.remove('scanning');
+}
+
+target.addEventListener('targetFound',async()=>{
+  status.textContent='辨識成功 ✓ 可直接調參';
+  boat.setAttribute('visible',true);
+  try{await boatVideo.play()}catch(e){}
+});
+
+target.addEventListener('targetLost',()=>{
+  status.textContent='失去 target，請重新對準';
+  boat.setAttribute('visible',false);
+  boatVideo.pause();
+});
+
+startBtn.addEventListener('click',startAR);
+stopBtn.addEventListener('click',stopAR);
+
+setupControls();
+</script>
+</body>
+</html>
